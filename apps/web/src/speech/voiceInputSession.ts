@@ -127,6 +127,7 @@ export class VoiceInputSession {
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
+    readonly requireEmptyDraft: boolean;
     text?: string;
   } | null = null;
   private snapshot: VoiceInputSessionSnapshot = {
@@ -280,6 +281,9 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
+        // A call must never auto-send text pasted or typed during capture.
+        if (this.pendingSubmission?.requireEmptyDraft && this.target?.readDraft()?.text !== "")
+          this.pendingSubmission = null;
         this.target?.commitDraft(text, selection);
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
@@ -361,7 +365,11 @@ export class VoiceInputSession {
   }
 
   /** Only a successful transcript or recording attachment releases the queued send. */
-  queueSubmission(ownerKey: string, submit: (text: string) => void): boolean {
+  queueSubmission(
+    ownerKey: string,
+    submit: (text: string) => void,
+    options?: { requireEmptyDraft: boolean },
+  ): boolean {
     if (
       this.disposed ||
       this.target?.ownerKey !== ownerKey ||
@@ -369,7 +377,11 @@ export class VoiceInputSession {
     ) {
       return false;
     }
-    this.pendingSubmission = { ownerKey, submit };
+    this.pendingSubmission = {
+      ownerKey,
+      submit,
+      requireEmptyDraft: options?.requireEmptyDraft === true,
+    };
     if (this.controller.currentState.phase === "recording") {
       void this.controller.stop();
     }

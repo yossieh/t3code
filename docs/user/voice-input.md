@@ -2,6 +2,14 @@
 
 Dictate into the composer, citation comments, diff/file annotations, PR comments, and desktop browser annotations. Transcripts land in your draft for review—nothing is sent to an agent until you submit.
 
+## Call an agent
+
+On desktop or web, set up dictation and **Read Aloud** in **Settings → Voice**. Open an existing thread with an empty composer, select the phone beside the microphone, and confirm automatic sending. Calls use the same transcription and playback services you selected there. If you chose cloud services, they may receive recordings or reply text and charge for use.
+
+Speak one turn at a time. A pause of about a second and a half sends the transcript through the composer. The microphone stays off while the agent works and reads its final reply, then starts again. Select **Stop speaking and listen** to cut the reply short. **End call** stops listening and playback. It leaves work already sent to the agent running.
+
+Switching threads, hiding the tab, or receiving a request for approval or input ends the call. Use ordinary dictation to review text before sending. Calls are unavailable when the microphone is set to attach raw audio or when sending to multiple models.
+
 ## Send a recording
 
 Turn on **Settings → Voice → Raw audio** on this device to record a message for a model that accepts audio. Stop the microphone to add the recording to your draft. You can remove it or keep typing. When you send, your text and recording go together in one message. The recording skips transcription and transcript cleanup. Once sent, it stays in the thread for playback.

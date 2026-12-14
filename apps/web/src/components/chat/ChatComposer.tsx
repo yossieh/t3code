@@ -1,6 +1,7 @@
 import { copySnapshot } from "./copySnapshot";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
+import { ThreadCall } from "./ThreadCallControl";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -4957,6 +4958,45 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
+                  {speechInput.available &&
+                  routeKind === "server" &&
+                  !hiddenThread &&
+                  !dictationDisabled &&
+                  !isEditingQueuedMessage &&
+                  !pendingApprovals.length &&
+                  !incomingPendingUserInputs.length &&
+                  !speechInput.rawAudio &&
+                  !speechInput.busyElsewhere &&
+                  multipleModelSelections === null ? (
+                    <ThreadCall
+                      key={composerDraftTargetKey}
+                      thread={routeThreadRef}
+                      owner={composerDraftTargetKey}
+                      speech={speechInput}
+                      busy={
+                        isSendBusy ||
+                        phase === "running" ||
+                        phase === "connecting" ||
+                        composerSendHeld
+                      }
+                      disabled={submissionBlocked || showResumeAction}
+                      hasDraft={hasMessageToSend || composerDraftHasUserContent(composerDraft)}
+                      submit={(text) => {
+                        const draft = getComposerDraft(composerDraftTarget);
+                        if (
+                          promptRef.current !== text ||
+                          !draft ||
+                          draft.prompt !== text ||
+                          composerDraftHasUserContent({ ...draft, prompt: "" }) ||
+                          countPreparingComposerImages(attachmentTargetKey) > 0
+                        )
+                          return false;
+                        return submitComposerStable(undefined, undefined, undefined, {
+                          afterDictation: true,
+                        });
+                      }}
+                    />
+                  ) : null}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
