@@ -1,20 +1,24 @@
 import { useGT } from "gt-react";
-import type { VoiceSessionTarget } from "@t3tools/client-runtime/voice-mode";
-import { AudioLinesIcon, MicIcon, MicOffIcon, SquareIcon } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import type { VoiceModePhase, VoiceSessionTarget } from "@t3tools/client-runtime/voice-mode";
+import { AudioLinesIcon, MicIcon, MicOffIcon, ChevronDownIcon } from "lucide-react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { cn } from "~/lib/utils";
-import { isVoiceTargetFor, useVoiceModeState, voiceMode } from "~/voice/voiceMode";
+import {
+  callVolume,
+  setCallVolume,
+  isVoiceTargetFor,
+  useVoiceModeState,
+  voiceMode,
+} from "~/voice/voiceMode";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Toggle } from "../ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ComposerBanner } from "./ComposerBanner";
 
 /** Speaker loudness (WebRTC `audioLevel`, 0..1) above which the assistant counts as speaking. */
 const SPEAKING_LEVEL = 0.02;
-const VISIBLE_CAPTIONS = 2;
 // Per-bar gain so a meter reads as a small waveform rather than one block.
 const METER_BARS = [
   { id: "low", gain: 0.6 },
@@ -66,126 +70,144 @@ function LevelMeter({
   );
 }
 
-/**
- * Live status for the thread's voice conversation: state, mic and speaker
- * meters, mute and stop, and the latest captions. Meters are written straight
- * to the DOM from the controller's level samples so the composer never
- * re-renders per sample.
- */
+// Keep transcript deltas and audio samples out of the editor's render path.
+export function useCallPlaceholder(phase: VoiceModePhase) {
+  const gt = useGT();
+  const muted = useSyncExternalStore(voiceMode.subscribe, () => voiceMode.getState().muted);
+  const [speaking, setSpeaking] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- short gaps between syllables should not flicker the editor placeholder
+  useEffect(() => {
+    if (phase !== "active") return;
+    let quiet: number | undefined;
+    const unsubscribe = voiceMode.subscribeLevels(({ speaker }) => {
+      if (speaker > SPEAKING_LEVEL) {
+        window.clearTimeout(quiet);
+        quiet = undefined;
+        setSpeaking(true);
+      } else if (quiet === undefined) {
+        quiet = window.setTimeout(() => setSpeaking(false), 420);
+      }
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(quiet);
+      setSpeaking(false);
+    };
+  }, [phase]);
+  if (phase === "idle") return null;
+  if (phase === "connecting") return gt`Connecting…`;
+  if (speaking) return gt`Codex is speaking…`;
+  return muted ? gt`Microphone off` : gt`Listening…`;
+}
+
 export const VoiceModeStrip = memo(function VoiceModeStrip({
   target,
 }: {
   target: VoiceSessionTarget;
 }) {
-  const gt = useGT();
   const state = useVoiceModeState();
-  const isOnThread = isVoiceTargetFor(state, target) && state.phase !== "idle";
-  const isActive = isOnThread && state.phase === "active";
-  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const microphoneMeterRef = useRef<HTMLSpanElement>(null);
-  const speakerMeterRef = useRef<HTMLSpanElement>(null);
-  const [speaking, setSpeaking] = useState(false);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe visible meters to the audio level stream.
-  useEffect(() => {
-    if (!isActive) return;
-    // Teardown publishes a silent sample, which clears `speaking` for the next conversation.
-    return voiceMode.subscribeLevels((levels) => {
-      setSpeaking(levels.speaker > SPEAKING_LEVEL);
-      if (prefersReducedMotion) return;
-      applyMeterLevel(microphoneMeterRef.current, levels.microphone);
-      applyMeterLevel(speakerMeterRef.current, levels.speaker);
-    });
-  }, [isActive, prefersReducedMotion]);
-
-  if (!isOnThread) return null;
-
-  const status = !isActive
-    ? gt`Connecting…`
-    : speaking
-      ? gt`Speaking`
-      : state.muted
-        ? gt`Muted`
-        : gt`Listening`;
-  const captions = state.captions.slice(-VISIBLE_CAPTIONS);
-  // Reduced motion keeps the meters still: full while a channel is live, low while muted.
-  const staticMicrophoneLevel = prefersReducedMotion && isActive && !state.muted ? 0.4 : 0;
-  const staticSpeakerLevel = prefersReducedMotion && speaking ? 0.4 : 0;
-
+  if (state.phase === "idle" || !isVoiceTargetFor(state, target)) return null;
+  const caption = state.captions.at(-1);
+  const words = caption?.text.trim().split(/\s+/u).slice(-12) ?? [];
   return (
-    <ComposerBanner.Root data-chat-composer-voice-strip="true">
-      <ComposerBanner.Row>
-        <ComposerBanner.Icon>{isActive ? <AudioLinesIcon /> : <Spinner />}</ComposerBanner.Icon>
-        <ComposerBanner.Content className="gap-2">
-          <span className="sr-only" role="status">
-            {isActive ? gt`Voice connected` : gt`Connecting voice…`}
-          </span>
-          <span className="shrink-0 whitespace-nowrap text-muted-foreground">{status}</span>
-          {isActive ? (
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <span className="flex items-center gap-1">
-                {state.muted ? (
-                  <MicOffIcon className="size-3" aria-hidden />
-                ) : (
-                  <MicIcon className="size-3" aria-hidden />
-                )}
-                <LevelMeter
-                  meterRef={microphoneMeterRef}
-                  label={gt`Microphone level`}
-                  staticLevel={staticMicrophoneLevel}
-                />
-              </span>
-              <span className="flex items-center gap-1">
-                <AudioLinesIcon className="size-3" aria-hidden />
-                <LevelMeter
-                  meterRef={speakerMeterRef}
-                  label={gt`Speaker level`}
-                  staticLevel={staticSpeakerLevel}
-                />
-              </span>
-            </span>
-          ) : null}
-        </ComposerBanner.Content>
-        <ComposerBanner.Actions>
-          <Button size="xs" variant="ghost" onClick={() => voiceMode.toggleMuted()}>
-            {state.muted ? gt`Unmute` : gt`Mute`}
-          </Button>
-          <Button size="xs" variant="ghost" onClick={() => voiceMode.stop()}>
-            <SquareIcon className="size-3" aria-hidden />
-            {gt`Stop`}
-          </Button>
-        </ComposerBanner.Actions>
-      </ComposerBanner.Row>
-      {captions.length > 0 ? (
-        <ComposerBanner.Body className="flex flex-col gap-0.5 pe-2 pb-1">
-          {captions.map((caption, index) => (
-            <p
-              // Captions have no identity; the open one keeps its slot while it streams.
-              // oxlint-disable-next-line react/no-array-index-key
-              key={index}
-              className={cn(
-                "line-clamp-2 min-w-0 break-words",
-                caption.role === "user" ? "text-muted-foreground italic" : "text-foreground",
-              )}
-            >
-              {caption.text}
-            </p>
-          ))}
-        </ComposerBanner.Body>
-      ) : null}
-    </ComposerBanner.Root>
+    <div
+      data-chat-composer-voice-strip="true"
+      className="min-h-9 px-4 py-2 text-center text-sm text-foreground"
+    >
+      <span className="sr-only" role="status">
+        {caption?.final ? caption.text : ""}
+      </span>
+      <span aria-hidden className="line-clamp-2 break-words motion-safe:transition-opacity">
+        <span className="text-muted-foreground">{words.slice(0, -6).join(" ")} </span>
+        {words.slice(-6).join(" ")}
+      </span>
+    </div>
   );
 });
 
-/** Starts or stops the thread's voice conversation from the composer footer. */
+function ActiveCall({ onSettings, onToggle }: { onSettings: () => void; onToggle: () => void }) {
+  const gt = useGT();
+  const meter = useRef<HTMLSpanElement>(null);
+  const state = useVoiceModeState();
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the meter follows live WebRTC samples directly
+  useEffect(() => {
+    if (reduced) return;
+    return voiceMode.subscribeLevels(({ speaker, microphone }) =>
+      applyMeterLevel(meter.current, Math.max(speaker, microphone)),
+    );
+  }, [reduced]);
+  const mute = state.muted ? gt`Turn on microphone` : gt`Turn off microphone`;
+  return (
+    <div data-ui className="flex shrink-0 items-center gap-1">
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        type="button"
+        aria-label={mute}
+        title={mute}
+        onClick={() => voiceMode.toggleMuted()}
+      >
+        {state.muted ? <MicOffIcon /> : <MicIcon />}
+      </Button>
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button size="icon-xs" variant="ghost" type="button" aria-label={gt`Audio settings`} />
+          }
+        >
+          <ChevronDownIcon />
+        </PopoverTrigger>
+        <PopoverPopup side="top" align="end" className="grid w-64 gap-3 p-4">
+          <label className="grid gap-2 text-sm">
+            {gt`Call volume`}
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              defaultValue={callVolume()}
+              onChange={(event) => setCallVolume(event.target.valueAsNumber)}
+            />
+          </label>
+          <Button variant="secondary" size="sm" type="button" onClick={onSettings}>
+            {gt`End call and open mic settings`}
+          </Button>
+        </PopoverPopup>
+      </Popover>
+      <Button
+        size="sm"
+        variant="secondary"
+        type="button"
+        onClick={onToggle}
+        aria-label={gt`End call`}
+      >
+        {state.phase === "connecting" ? (
+          <Spinner />
+        ) : (
+          <span className="text-blue-600 dark:text-blue-400">
+            <LevelMeter
+              meterRef={meter}
+              label={gt`Call audio level`}
+              staticLevel={reduced ? 0.4 : 0}
+            />
+          </span>
+        )}
+        {gt`End call`}
+      </Button>
+    </div>
+  );
+}
+
 export function ComposerVoiceButton(props: {
   readonly engaged: boolean;
-  /** Why voice cannot start yet; the button stays focusable so the tooltip explains it. */
   readonly disabledReason: string | null;
   readonly onToggle: () => void;
+  readonly onSettings: () => void;
 }) {
   const gt = useGT();
-  const label = props.engaged ? gt`Stop voice conversation` : gt`Start voice conversation`;
+  if (props.engaged) return <ActiveCall onSettings={props.onSettings} onToggle={props.onToggle} />;
+  const label = gt`Start voice conversation`;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -193,18 +215,16 @@ export function ComposerVoiceButton(props: {
           <Toggle
             variant="ghost"
             size="sm"
-            // aria-disabled rather than disabled keeps the tooltip explaining why.
-            pressed={props.engaged}
+            pressed={false}
             onPointerDown={(event) => event.preventDefault()}
             onPressedChange={() => {
-              if (props.disabledReason === null) props.onToggle();
+              if (!props.disabledReason) props.onToggle();
             }}
             aria-disabled={props.disabledReason !== null || undefined}
             aria-label={label}
           />
         }
       >
-        {/* Dim the glyph, not the Toggle, which owns its own disabled styling. */}
         <AudioLinesIcon className={props.disabledReason === null ? undefined : "opacity-50"} />
       </TooltipTrigger>
       <TooltipPopup>{props.disabledReason ?? label}</TooltipPopup>

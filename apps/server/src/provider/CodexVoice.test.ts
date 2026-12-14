@@ -181,6 +181,34 @@ describe("readSpeakableAnswer", () => {
 });
 
 describe("makeCodexVoice", () => {
+  it.effect("seeds a bot call with user-level context and keeps other thread history out", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeClient;
+      const scope = yield* Scope.make();
+      const voice = yield* makeCodexVoice(fake.client, scope);
+      const fiber = yield* voice
+        .start({
+          providerThreadId: PROVIDER_THREAD,
+          offerSdp: "v=offer",
+          botContext: "Review changes for the release.",
+        })
+        .pipe(Stream.runCollect, Effect.forkChild);
+      yield* Deferred.await(fake.startRequested);
+      NodeAssert.deepEqual(fake.requests[0]?.params, {
+        threadId: PROVIDER_THREAD,
+        outputModality: "audio",
+        transport: { type: "webrtc", sdp: "v=offer" },
+        version: "v3",
+        clientManagedHandoffs: true,
+        includeStartupContext: false,
+        initialItems: [{ role: "user", text: "Review changes for the release." }],
+      });
+      yield* fake.emit("thread/realtime/closed", { threadId: PROVIDER_THREAD, reason: "done" });
+      yield* Fiber.join(fiber);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
   it.effect("starts a WebRTC realtime session and relays signaling until Codex closes it", () =>
     Effect.gen(function* () {
       const voice = yield* startVoice;

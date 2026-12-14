@@ -1,3 +1,5 @@
+import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
+import { hasPresentedActiveVoiceInput } from "../speech/voiceInputSession";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -23,7 +25,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { VoiceAvailability } from "./voiceAvailability";
 
-function getMicrophone(): Promise<MediaStream> {
+async function getMicrophone(): Promise<MediaStream> {
   const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
   // Browsers only expose the microphone API on secure origins, so a remote
   // environment opened over plain HTTP has no `mediaDevices` at all.
@@ -32,17 +34,45 @@ function getMicrophone(): Promise<MediaStream> {
       new Error("Voice needs microphone access, which requires HTTPS when connecting remotely."),
     );
   }
+  const deviceId = await chooseRecordingMicrophone();
   return mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
   });
+}
+
+let output: HTMLAudioElement | null = null;
+let volume = 1;
+
+export function callVolume() {
+  return volume;
+}
+
+export function setCallVolume(value: number) {
+  volume = Math.min(1, Math.max(0, value));
+  if (output) output.volume = volume;
 }
 
 function playRemoteAudio(stream: VoiceMediaStream): () => void {
   const audio = new Audio();
+  output = audio;
+  audio.volume = volume;
   audio.autoplay = true;
   audio.srcObject = stream as MediaStream;
-  void audio.play().catch(() => undefined);
+  void audio.play().catch(() => {
+    if (output !== audio) return;
+    voiceMode.stop();
+    toastManager.add({
+      type: "error",
+      title: m(msg("Could not play call audio. Check audio permissions and try again.")),
+    });
+  });
   return () => {
+    if (output === audio) output = null;
     audio.pause();
     audio.srcObject = null;
   };
@@ -119,6 +149,10 @@ export function toggleThreadVoice(target: VoiceSessionTarget, availability: Voic
   if (availability.kind === "unsupported") return;
   if (availability.kind === "unavailable") {
     toastManager.add({ type: "info", title: availability.reason });
+    return;
+  }
+  if (hasPresentedActiveVoiceInput()) {
+    toastManager.add({ type: "info", title: m(msg("Finish dictation before starting a call.")) });
     return;
   }
   void voiceMode.start(target);

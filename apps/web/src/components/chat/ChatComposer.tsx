@@ -181,7 +181,7 @@ import {
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveVoiceAvailability } from "../../voice/voiceAvailability";
 import { toggleThreadVoice, useVoicePhaseFor, voiceMode } from "../../voice/voiceMode";
-import { ComposerVoiceButton, VoiceModeStrip } from "./VoiceModeStrip";
+import { ComposerVoiceButton, VoiceModeStrip, useCallPlaceholder } from "./VoiceModeStrip";
 import {
   type TerminalContextDraft,
   type TerminalContextSelection,
@@ -1183,6 +1183,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const voicePhase = useVoicePhaseFor(routeThreadRef);
   const voiceEngaged = voicePhase !== "idle";
+  const callPlaceholder = useCallPlaceholder(voicePhase);
   // A conversation stays stoppable here even if its provider stopped offering voice.
   const voiceSupported = voiceAvailability.kind !== "unsupported" || voiceEngaged;
   const toggleVoice = useStableCallback(() => toggleThreadVoice(routeThreadRef, voiceAvailability));
@@ -1294,6 +1295,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const backgroundThread = use(BackgroundThreadContext);
   const hiddenThread = use(HiddenThreadContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- microphone ownership ends when this composer leaves the screen
+  useEffect(() => {
+    if (!voiceEngaged || hiddenThread) return;
+    const target = { environmentId, threadId: routeThreadRef.threadId };
+    return () => {
+      if (voiceMode.isActiveFor(target)) voiceMode.stop();
+    };
+  }, [voiceEngaged, hiddenThread, environmentId, routeThreadRef.threadId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste
   useEffect(() => {
     // A background composer listens on its own form, so it never hears the main composer's keys.
@@ -2181,6 +2190,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
   const dictationDisabled =
+    voiceEngaged ||
     !canOperateThread ||
     environmentUnavailable !== null ||
     projectSelectionRequired ||
@@ -2826,6 +2836,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
   const offeredPromptSuggestion =
+    !voiceEngaged &&
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -4613,7 +4624,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (callPlaceholder ??
+                                offeredPromptSuggestion ??
+                                m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
@@ -4697,7 +4710,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
 
-            {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
+            {isComposerCollapsedMobile &&
+            !voiceEngaged &&
+            speechInput.state.phase === "idle" ? null : (
               <div
                 data-chat-composer-footer="true"
                 className={cn(
@@ -4730,17 +4745,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
-                  {voiceSupported ? (
-                    <ComposerVoiceButton
-                      engaged={voiceEngaged}
-                      disabledReason={
-                        voiceAvailability.kind === "unavailable" && !voiceEngaged
-                          ? voiceAvailability.reason
-                          : null
-                      }
-                      onToggle={toggleVoice}
-                    />
-                  ) : null}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
@@ -4772,7 +4776,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechInput.available ? (
+                    {speechInput.available && !voiceEngaged ? (
                       <>
                         <ComposerSpeechRecordingPill
                           state={speechInput.state}
@@ -4794,6 +4798,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           onStart={() => void speechInput.start()}
                         />
                       </>
+                    ) : null}
+                    {voiceSupported ? (
+                      <ComposerVoiceButton
+                        engaged={voiceEngaged}
+                        onSettings={() => {
+                          voiceMode.stop();
+                          void navigate({ to: "/settings/voice", hash: "voice-microphone" });
+                        }}
+                        disabledReason={
+                          voiceAvailability.kind === "unavailable" && !voiceEngaged
+                            ? voiceAvailability.reason
+                            : null
+                        }
+                        onToggle={toggleVoice}
+                      />
                     ) : null}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
