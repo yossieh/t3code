@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   appendVoiceCaption,
@@ -13,7 +13,15 @@ import {
 const target = { environmentId: "env-1", threadId: "thread-1" };
 
 function makeFakePlatform(options: { readonly denyMicrophone?: boolean } = {}) {
-  const track = { enabled: true, stopped: false, stop: () => void (track.stopped = true) };
+  const ended = new Set<() => void>();
+  const track = {
+    enabled: true,
+    stopped: false,
+    stop: () => void (track.stopped = true),
+    addEventListener: (_type: "ended", listener: () => void) => void ended.add(listener),
+    removeEventListener: (_type: "ended", listener: () => void) => void ended.delete(listener),
+    ended,
+  };
   const microphone: VoiceMediaStream = { getTracks: () => [track], getAudioTracks: () => [track] };
   const listeners = new Map<string, (event: never) => void>();
   const peer = {
@@ -34,8 +42,8 @@ function makeFakePlatform(options: { readonly denyMicrophone?: boolean } = {}) {
     addEventListener: (type: string, listener: (event: never) => void) =>
       void listeners.set(type, listener),
     close: () => void (peer.closed = true),
-    connect: () => {
-      peer.connectionState = "connected";
+    connect: (state = "connected") => {
+      peer.connectionState = state;
       listeners.get("connectionstatechange")?.({} as never);
     },
   };
@@ -148,6 +156,70 @@ describe("VoiceModeController", () => {
     expect(peer.closed).toBe(true);
     expect(track.stopped).toBe(true);
     expect(controller.getState()).toMatchObject({ phase: "idle", endedReason: null, error: null });
+  });
+
+  it("releases the call when the microphone is unplugged", async () => {
+    const { controller, peer, session, track } = await startConversation();
+    for (const listener of track.ended) listener();
+    expect(controller.getState().error).toContain("Microphone disconnected");
+    expect(track.ended.size).toBe(0);
+    expect(peer.closed).toBe(true);
+    expect(session.cancelled).toBe(true);
+  });
+
+  it("recovers a short network interruption and releases the mic on prolonged loss", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, peer, session, track } = await startConversation();
+      session.handlers.onEvent({ type: "started" });
+      peer.connect();
+      controller.toggleMuted();
+      peer.connect("disconnected");
+      expect(controller.getState()).toMatchObject({ phase: "connecting", reconnecting: true });
+      vi.advanceTimersByTime(1000);
+      peer.connect();
+      vi.advanceTimersByTime(21000);
+      expect(controller.getState()).toMatchObject({
+        phase: "active",
+        reconnecting: false,
+        muted: true,
+      });
+      expect(track.enabled).toBe(false);
+      peer.connect("disconnected");
+      vi.advanceTimersByTime(15000);
+      peer.connect("disconnected");
+      vi.advanceTimersByTime(5000);
+      expect(controller.getState().phase).toBe("idle");
+      expect(track.stopped).toBe(true);
+      expect(session.cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not activate if the peer disconnected before the provider started", async () => {
+    const { controller, peer, session, track } = await startConversation();
+    peer.connect();
+    peer.connect("disconnected");
+    session.handlers.onEvent({ type: "started" });
+    expect(controller.getState().phase).toBe("connecting");
+    peer.connect("closed");
+    expect(track.stopped).toBe(true);
+    expect(controller.getState().phase).toBe("idle");
+  });
+
+  it("disposes a transport that ends before openSession returns", async () => {
+    const fake = makeFakePlatform();
+    const controller = new VoiceModeController({
+      ...fake.platform,
+      openSession(input, handlers) {
+        handlers.onEnd();
+        return fake.platform.openSession(input, handlers);
+      },
+    });
+    await controller.start(target);
+    expect(fake.sessions[0]?.cancelled).toBe(true);
+    expect(fake.track.stopped).toBe(true);
   });
 
   it("mutes by disabling the microphone track", async () => {

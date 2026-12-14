@@ -74,6 +74,10 @@ function LevelMeter({
 export function useCallPlaceholder(phase: VoiceModePhase) {
   const gt = useGT();
   const muted = useSyncExternalStore(voiceMode.subscribe, () => voiceMode.getState().muted);
+  const reconnecting = useSyncExternalStore(
+    voiceMode.subscribe,
+    () => voiceMode.getState().reconnecting,
+  );
   const [speaking, setSpeaking] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- short gaps between syllables should not flicker the editor placeholder
   useEffect(() => {
@@ -95,7 +99,7 @@ export function useCallPlaceholder(phase: VoiceModePhase) {
     };
   }, [phase]);
   if (phase === "idle") return null;
-  if (phase === "connecting") return gt`Connecting…`;
+  if (phase === "connecting") return reconnecting ? gt`Reconnecting…` : gt`Connecting…`;
   if (speaking) return gt`Codex is speaking…`;
   return muted ? gt`Microphone off` : gt`Listening…`;
 }
@@ -105,9 +109,10 @@ export const VoiceModeStrip = memo(function VoiceModeStrip({
 }: {
   target: VoiceSessionTarget;
 }) {
+  const gt = useGT();
   const state = useVoiceModeState();
   if (state.phase === "idle" || !isVoiceTargetFor(state, target)) return null;
-  const caption = state.captions.at(-1);
+  const caption = state.phase === "active" ? state.captions.at(-1) : undefined;
   const words = caption?.text.trim().split(/\s+/u).slice(-12) ?? [];
   return (
     <div
@@ -115,7 +120,13 @@ export const VoiceModeStrip = memo(function VoiceModeStrip({
       className="min-h-9 px-4 py-2 text-center text-sm text-foreground"
     >
       <span className="sr-only" role="status">
-        {caption?.final ? caption.text : ""}
+        {state.phase === "connecting"
+          ? state.reconnecting
+            ? gt`Reconnecting…`
+            : gt`Connecting to Codex…`
+          : caption?.final
+            ? caption.text
+            : ""}
       </span>
       <span aria-hidden className="line-clamp-2 break-words motion-safe:transition-opacity">
         <span className="text-muted-foreground">{words.slice(0, -6).join(" ")} </span>
