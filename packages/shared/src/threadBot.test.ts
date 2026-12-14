@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { it } from "vitest";
+import { it } from "vite-plus/test";
 import { botMessage, botVoiceContext, RETIRE_BOT, threadBot, validBot } from "./threadBot.ts";
 
 const bot = {
