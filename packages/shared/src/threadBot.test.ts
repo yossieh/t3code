@@ -33,3 +33,25 @@ it("does not take a bot identity from automated runs, copied text or malformed p
   assert.equal(validBot({ ...bot, memory: "x".repeat(1601) }), false);
   assert.equal(validBot({ ...bot, name: "two\nlines" }), false);
 });
+
+it("keeps the role and notes separate at the heading boundary", () => {
+  for (const role of ["Review\n\nRemember", "Review\n\nRemember  ", "Review\n\nRemember\nnotes"]) {
+    assert.equal(validBot({ ...bot, role }), false);
+  }
+  const profile = { ...bot, role: "Review\nRemember", memory: "First\n\nRemember\nSecond" };
+  assert.deepEqual(threadBot([{ ...message, text: botMessage(profile) }]), profile);
+});
+
+it("ignores automated attempts to replace or retire an existing bot", () => {
+  for (const source of [
+    { scheduledTaskId: "job" },
+    { senderThreadId: "sender" },
+    { createdBy: "agent" },
+    { creationSource: "mcp" },
+    { role: "assistant" },
+  ]) {
+    for (const text of [RETIRE_BOT, botMessage({ ...bot, name: "Replacement" })]) {
+      assert.deepEqual(threadBot([message, { ...message, ...source, text }]), bot);
+    }
+  }
+});

@@ -15,6 +15,11 @@ const FOOTER =
 export const RETIRE_BOT =
   "Retire this thread’s bot profile. Stop using its role and saved notes. Keep the conversation history.";
 
+export function hasReservedBotHeading(role: string) {
+  // The first newline of the notes separator can also complete a trailing heading.
+  return (role.trim() + "\n").includes(MEMORY);
+}
+
 export function validBot(bot: ThreadBot) {
   return (
     bot.name.trim().length > 0 &&
@@ -22,7 +27,7 @@ export function validBot(bot: ThreadBot) {
     !/[\p{Cc}]/u.test(bot.name) &&
     bot.role.trim().length > 0 &&
     bot.role.length <= BOT_LIMITS.role &&
-    !bot.role.includes(MEMORY) &&
+    !hasReservedBotHeading(bot.role) &&
     bot.memory.length <= BOT_LIMITS.memory
   );
 }

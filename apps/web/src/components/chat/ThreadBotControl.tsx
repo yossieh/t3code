@@ -3,6 +3,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   BOT_LIMITS,
   botMessage,
+  hasReservedBotHeading,
   RETIRE_BOT,
   threadBot,
   validBot,
@@ -18,7 +19,6 @@ import { useQuietThreadProjection } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -104,7 +104,20 @@ function BotForm({
 }) {
   const gt = useGT();
   const { environmentId, id: threadId } = thread;
-  const [original] = useState(profile);
+  // A second client can change the target or its permissions while the dialog is open.
+  const context = JSON.stringify([
+    environmentId,
+    threadId,
+    thread.projectId,
+    thread.worktreePath,
+    thread.branch,
+    thread.title,
+    thread.modelSelection,
+    thread.runtimeMode,
+    thread.interactionMode,
+    profile && botMessage(profile),
+  ]);
+  const [originalContext] = useState(context);
   const [name, setName] = useState(profile?.name ?? thread.title.slice(0, BOT_LIMITS.name));
   const [role, setRole] = useState(profile?.role ?? "");
   const [memory, setMemory] = useState(profile?.memory ?? "");
@@ -122,10 +135,12 @@ function BotForm({
   const canSchedule = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
-  const schedule = useAtomCommand(serverEnvironment.upsertScheduledTask, { label: "bot schedule" });
+  const schedule = useOrchestrationCommand(serverEnvironment.upsertScheduledTask, {
+    label: "bot schedule",
+  });
   const draft = { name, role, memory };
   const changed = !profile || botMessage(profile) !== botMessage(draft);
-  const stale = (original && botMessage(original)) !== (profile && botMessage(profile));
+  const stale = originalContext !== context;
   const blocked = saving || busy || stale;
   const save = async () => {
     if (blocked || pending.current) return;
@@ -209,7 +224,7 @@ function BotForm({
           </DialogTitle>
           <DialogDescription>
             {scheduling
-              ? gt`Runs daily on the environment’s clock using this thread’s model and permissions. Runs may consume usage even when you’re away.`
+              ? gt`Runs daily on the environment’s clock. Each run uses the model and permissions this thread has at that time and may consume usage while you’re away.`
               : retiring
                 ? gt`Sends a request to stop using the profile. History, pins and scheduled tasks stay in place. Pause tasks below if needed.`
                 : gt`Saving sends a message to the agent and renames this thread. Anyone with access can read the profile and its earlier versions. Keep secrets out.`}
@@ -260,7 +275,7 @@ function BotForm({
                   placeholder={gt`Review changes for regressions. Explain the risk before suggesting a fix.`}
                 />
               </label>
-              {role.includes("\n\nRemember\n") && (
+              {hasReservedBotHeading(role) && (
                 <p role="alert">{gt`Move the Remember section into the notes field below.`}</p>
               )}
               <label className="grid gap-2 text-sm">
@@ -303,7 +318,9 @@ function BotForm({
             <ThreadAutomationsPanel environmentId={environmentId} threadId={threadId} />
           )}
           {stale && !saving ? (
-            <p role="alert">{gt`The profile changed. Reopen it to see the latest version.`}</p>
+            <p role="alert">{gt`The profile or thread settings changed. Reopen the profile to review them.`}</p>
+          ) : scheduling && !canSchedule ? (
+            <p role="alert">{gt`You no longer have permission to schedule tasks.`}</p>
           ) : busy ? (
             <p role="status">{gt`Wait for the current turn to finish before saving.`}</p>
           ) : null}
@@ -332,7 +349,7 @@ function BotForm({
             disabled={
               blocked ||
               (scheduling
-                ? !task.trim() || !time
+                ? !canSchedule || !task.trim() || !time
                 : !retiring &&
                   (!validBot(draft) || (!changed && !pin && name.trim() === thread.title)))
             }
