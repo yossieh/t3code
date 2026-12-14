@@ -921,6 +921,7 @@ export interface ProviderAdapterV2SessionRuntime {
    * thread. Interrupting the stream ends the conversation.
    */
   readonly startVoiceSession?: (input: {
+    readonly botContext?: string | undefined;
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly offerSdp: string;
   }) => Stream.Stream<ProviderVoiceSessionEvent, ProviderAdapterV2Error>;

@@ -362,6 +362,7 @@ import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
+import { ThreadBotControl } from "./chat/ThreadBotControl";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
@@ -2228,7 +2229,10 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocusStable();
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
-  const sendAppMessage = async (text: string) => {
+  const sendAppMessage = async (
+    text: string,
+    mode?: { runtimeMode: RuntimeMode; interactionMode: ProviderInteractionMode },
+  ) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
@@ -2237,8 +2241,8 @@ export default function ChatView(props: ChatViewProps) {
       input: {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        runtimeMode: mode?.runtimeMode ?? runtimeMode,
+        interactionMode: mode?.interactionMode ?? DEFAULT_INTERACTION_MODE,
         dispatchMode: "queue",
       },
     });
@@ -4006,6 +4010,21 @@ export default function ChatView(props: ChatViewProps) {
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
+            {isServerThread && canOperateThread && !activeThread.workflowRun ? (
+              <ThreadBotControl
+                key={routeThreadKey}
+                thread={activeThread}
+                busy={
+                  isWorking ||
+                  isSendBusy ||
+                  threadDetailLoading ||
+                  missingWorkspace !== null ||
+                  pendingApprovals.length > 0 ||
+                  pendingUserInputs.length > 0
+                }
+                send={(text) => sendAppMessage(text, activeThread)}
+              />
+            ) : null}
           </header>
         )}
 

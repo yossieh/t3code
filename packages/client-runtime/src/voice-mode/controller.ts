@@ -7,6 +7,9 @@ import type { ProviderVoiceSessionEvent, ProviderVoiceTranscriptRole } from "@t3
 
 export interface VoiceMediaTrack {
   enabled: boolean;
+  readonly readyState?: string;
+  addEventListener?(type: "ended", listener: () => void): void;
+  removeEventListener?(type: "ended", listener: () => void): void;
   stop(): void;
 }
 
@@ -79,6 +82,7 @@ export interface VoiceCaption {
 
 export interface VoiceModeState {
   readonly phase: VoiceModePhase;
+  readonly reconnecting: boolean;
   /** The conversation's thread; kept after it ends so its error or end notice can show there. */
   readonly target: VoiceSessionTarget | null;
   readonly muted: boolean;
@@ -102,6 +106,7 @@ const MAX_CAPTION_CHARS = 1024;
 
 export const INITIAL_VOICE_MODE_STATE: VoiceModeState = {
   phase: "idle",
+  reconnecting: false,
   target: null,
   muted: false,
   captions: [],
@@ -178,6 +183,7 @@ interface ActiveSession {
   cancelSession: (() => void) | null;
   cancelIceGathering: (() => void) | null;
   stopRemoteAudio: (() => void) | null;
+  onMicrophoneEnded: () => void;
   backendStarted: boolean;
   peerConnected: boolean;
   connectTimer: ReturnType<typeof setTimeout> | null;
@@ -242,6 +248,13 @@ export class VoiceModeController {
       cancelSession: null,
       cancelIceGathering: null,
       stopRemoteAudio: null,
+      onMicrophoneEnded: () => {
+        const resolve = this.platform.resolveMessage ?? mFallback;
+        this.fail(
+          session,
+          resolve(msg`Microphone disconnected. Check your microphone and try again.`),
+        );
+      },
       backendStarted: false,
       peerConnected: false,
       connectTimer: null,
@@ -271,7 +284,15 @@ export class VoiceModeController {
         () => this.fail(session, "Voice connection timed out."),
         VOICE_CONNECT_TIMEOUT_MS,
       );
-      for (const track of microphone.getAudioTracks()) track.enabled = !this.state.muted;
+      const tracks = microphone.getAudioTracks();
+      if (!tracks.length || tracks.some((track) => track.readyState === "ended")) {
+        session.onMicrophoneEnded();
+        return;
+      }
+      for (const track of tracks) {
+        track.enabled = !this.state.muted;
+        track.addEventListener?.("ended", session.onMicrophoneEnded);
+      }
 
       const peer = this.platform.createPeerConnection();
       session.peer = peer;
@@ -289,7 +310,19 @@ export class VoiceModeController {
         if (peer.connectionState === "connected") {
           session.peerConnected = true;
           this.maybeActivate(session);
-        } else if (peer.connectionState === "failed") {
+        } else if (peer.connectionState === "disconnected") {
+          session.peerConnected = false;
+          // Allow a network handoff, but never leave the microphone open indefinitely.
+          // A call still starting already has a connection deadline.
+          if (this.state.phase !== "active") return;
+          if (session.levelTimer) clearInterval(session.levelTimer);
+          session.levelTimer = null;
+          session.connectTimer = setTimeout(
+            () => this.fail(session, "Voice connection was lost."),
+            VOICE_CONNECT_TIMEOUT_MS,
+          );
+          this.setState({ ...this.state, phase: "connecting", reconnecting: true });
+        } else if (peer.connectionState === "failed" || peer.connectionState === "closed") {
           this.fail(session, "Voice connection was lost.");
         }
       });
@@ -299,6 +332,7 @@ export class VoiceModeController {
       // Codex's realtime transport requires the ordered events channel in the offer.
       peer.createDataChannel("oai-events", { ordered: true });
       const offer = await peer.createOffer();
+      if (this.session !== session) return;
       await peer.setLocalDescription(offer as never);
       if (this.session !== session) return;
       if (peer.iceGatheringState !== "complete") {
@@ -320,7 +354,7 @@ export class VoiceModeController {
       const offerSdp = peer.localDescription?.sdp;
       if (!offerSdp) throw new Error("Could not create a voice connection offer.");
 
-      session.cancelSession = this.platform.openSession(
+      const cancel = this.platform.openSession(
         { ...target, offerSdp },
         {
           onEvent: (event) => this.handleEvent(session, event),
@@ -328,6 +362,9 @@ export class VoiceModeController {
           onEnd: () => this.end(session, null),
         },
       );
+      // A transport may end synchronously before it returns its disposer.
+      if (this.session === session) session.cancelSession = cancel;
+      else cancel();
     } catch (cause) {
       this.fail(session, describeError(cause, this.platform.resolveMessage));
     }
@@ -392,7 +429,7 @@ export class VoiceModeController {
     if (session.connectTimer) clearTimeout(session.connectTimer);
     session.connectTimer = null;
     session.levelTimer = setInterval(() => this.sampleLevels(session), LEVEL_SAMPLE_INTERVAL_MS);
-    this.setState({ ...this.state, phase: "active" });
+    this.setState({ ...this.state, phase: "active", reconnecting: false });
   }
 
   private sampleLevels(session: ActiveSession): void {
@@ -446,6 +483,9 @@ export class VoiceModeController {
     if (this.session === session) this.session = null;
     if (session.connectTimer) clearTimeout(session.connectTimer);
     if (session.levelTimer) clearInterval(session.levelTimer);
+    for (const track of session.microphone?.getAudioTracks() ?? []) {
+      track.removeEventListener?.("ended", session.onMicrophoneEnded);
+    }
     session.cancelIceGathering?.();
     session.cancelSession?.();
     session.stopRemoteAudio?.();

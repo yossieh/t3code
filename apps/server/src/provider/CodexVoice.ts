@@ -97,6 +97,7 @@ interface ActiveVoice {
 }
 
 export interface CodexVoiceStartInput {
+  readonly botContext?: string | undefined;
   readonly providerThreadId: string;
   readonly offerSdp: string;
   readonly voice?: string | undefined;
@@ -329,6 +330,9 @@ export const makeCodexVoice = Effect.fn("makeCodexVoice")(function* (
                   version: "v3",
                   clientManagedHandoffs: true,
                   includeStartupContext: false,
+                  ...(input.botContext
+                    ? { initialItems: [{ role: "user", text: input.botContext }] }
+                    : {}),
                   ...(input.voice ? { voice: input.voice } : {}),
                 }),
               );
